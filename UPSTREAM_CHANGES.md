@@ -102,6 +102,7 @@
 
 | 当前（2026-11-13） | **VPS 全局地址余额不限（有意区别于上游）**：只覆盖 `worker/src/mails_api/send_balance.ts` 中现有 `getSendBalanceState()` 的 no-limit 判定，使其所有地址返回 `balance: -1`、`needCheckBalance: false`；由上游原有 `send_mail_api.ts` 自然跳过地址余额拒绝与扣减。不清空/迁移已有 `address_sender` 行，不改请求额度 API、每日/月度限额实现；`dailyLimit: -1` 仍由上游配额模块处理。两个发信页面识别 `-1` 并显示“不限”。上游若改动余额状态函数/额度扣减，合并时需复核此最小覆盖点 | `worker/src/mails_api/send_balance.ts`、发信视图 |
 | 2026-11-19 | **手动同步官方 v1.14.0**（tag commit `8a2714c5a843905c58b150683cac67969409336b`）：融合 mailbox password-only/续期会话、Addy route 保持原样、Telegram binding token 分离、`DISABLE_USER_SYSTEM`、收件人正则过滤/站内转发/转发后删除、批量清理与独立失败处理、邮件行 ID、管理统计/批量地址、前端安全渲染等上游改动；新增 `db/2026-11-06-cleanup-indexes.sql`（仅索引）。保留 `fireAndForget()`、启用 WASM 解析、Addy `/api/v1/` 自鉴权放行、`TELEGRAM_WEBHOOK_HOST`、VPS 地址级余额不限与 UI、Docker/Node/SQLite 部署差异；`server/src/smtp.ts`/`entry.ts` 增加 Worker `forward()` / `reply()` 对接现有发件器，避免 VPS 上转发和自动回复静默无效。E2E 测试目录按上游布局移动，原本地余额回归断言保留 | `worker/`、`frontend/`、`db/`、`e2e/`、`server/src/smtp.ts`、`server/src/entry.ts` |
+| 2026-11-29 | **修复直连 MX 发信空信封发件人导致 SPF 对齐失败**：`server/src/sendmail.ts` 在 `sendMail()` 入口统一 `normalizeFrom(opts?.from)`，避免带 `from_name` 的 `{ email, name }` 对象在直投 MX 分支未被规范化，导致 Nodemailer 生成空 `MAIL FROM:<>` 而回退用 HELO 域名做 SPF 校验；补充 `server/sendmail.test.mjs` 回归测试 | 无上游文件改动（仅 `server/src/sendmail.ts`、`server/sendmail.test.mjs`） |
 
 ## 七、已知与上游行为不一致的点（有意为之）
 
