@@ -175,10 +175,10 @@ export function createMailer(
     }
 
     async function sendMail(opts: any): Promise<any> {
-        const from = opts?.from;
+        const from = normalizeFrom(opts?.from);
         const dkim = dkimFor(from);
         if (cfg.SEND_RELAY_HOST) {
-            return relayTransportFor(from).sendMail({ ...opts, from: normalizeFrom(from), dkim });
+            return relayTransportFor(from).sendMail({ ...opts, from, dkim });
         }
         let raw: Buffer;
         let recipients: string[];
@@ -186,7 +186,7 @@ export function createMailer(
             raw = Buffer.from(opts.raw);
             recipients = normalizeAddresses(opts?.to);
         } else {
-            raw = await renderStructuredMessage(renderer, { ...opts, dkim: undefined });
+            raw = await renderStructuredMessage(renderer, { ...opts, from, dkim: undefined });
             recipients = normalizeAddresses([opts?.to, opts?.cc, opts?.bcc]);
         }
         if (!recipients.length) throw new Error("no recipients");

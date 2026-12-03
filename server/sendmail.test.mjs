@@ -84,3 +84,37 @@ test("raw MIME bytes and its From header are passed through unchanged", async ()
     assert.deepEqual(sentMessage.raw, raw);
     assert.equal(getHeader(sentMessage.raw, "From"), getHeader(raw, "From"));
 });
+
+test("direct MX send normalizes structured sender so SMTP envelope-from is set", async () => {
+    let sentMessage;
+    let sentEnvelope;
+    const captureTransport = nodemailer.createTransport({ streamTransport: true, buffer: true });
+    const mailer = createMailer({ DOMAINS: ["example.test"] }, undefined, (options) => {
+        if (options.streamTransport) return nodemailer.createTransport(options);
+        return {
+            sendMail: async (message) => {
+                sentMessage = message;
+                const info = await captureTransport.sendMail(message);
+                sentEnvelope = info.envelope;
+                return { accepted: ["recipient@example.test"] };
+            },
+        };
+    });
+
+    const dns = await import("node:dns");
+    const originalResolveMx = dns.promises.resolveMx;
+    dns.promises.resolveMx = async () => [{ priority: 10, exchange: "mx.example.test" }];
+    try {
+        await mailer.sendMail({
+            from: sender,
+            to: "recipient@example.test",
+            subject: "direct envelope-from regression",
+            text: "body",
+        });
+    } finally {
+        dns.promises.resolveMx = originalResolveMx;
+    }
+
+    assert.deepEqual(sentMessage.from, { address, name: "MyGo Emby Bot" });
+    assert.deepEqual(sentEnvelope, { from: address, to: ["recipient@example.test"] });
+});
