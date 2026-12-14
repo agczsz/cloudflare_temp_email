@@ -8,7 +8,7 @@ import { getBooleanValue, getDomains, getJsonObjectValue, trimLower, htmlToText 
 import { TelegramSettings } from "./settings";
 import { sendTelegramAttachments } from "./tg_file_upload";
 import { bindTelegramAddress, deleteTelegramAddress, jwtListToAddressData, tgUserNewAddress, unbindTelegramAddress, unbindTelegramByAddress } from "./common";
-import { commonParseMail } from "../common";
+import { commonParseMail } from "../utils/mail_parser";
 import { resolveRawEmail } from "../gzip";
 import { UserFromGetMe } from "telegraf/types";
 import i18n from "../i18n";
@@ -359,7 +359,7 @@ export function newTelegramBot(c: Context<HonoCustomType>, token: string): Teleg
         ).bind(
             queryAddress, mailIndex
         ).first<RawMailRow>();
-        const raw = mailRow ? await resolveRawEmail(mailRow) : undefined;
+        const raw = mailRow ? await resolveRawEmail(c.env.DB, mailRow) : undefined;
         const mailId = mailRow?.id;
         const created_at = mailRow?.created_at;
         const { mail } = raw

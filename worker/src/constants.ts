@@ -1,9 +1,9 @@
 export const CONSTANTS = {
-    VERSION: 'v' + '1.14.0',
+    VERSION: 'v' + '1.15.0',
 
     // DB Version
     DB_VERSION_KEY: 'db_version',
-    DB_VERSION: "v0.0.10",
+    DB_VERSION: "v0.0.12",
 
     // DB settings
     ADDRESS_BLOCK_LIST_KEY: 'address_block_list',

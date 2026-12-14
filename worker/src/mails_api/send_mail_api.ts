@@ -31,12 +31,37 @@ api.post('/api/request_send_mail_access', async (c) => {
     return c.text(msgs.OperationFailedMsg, 500)
 })
 
+type SendMailPayload = {
+    from_name: string,
+    to_mail: string,
+    to_name: string,
+    subject: string,
+    content: string,
+    is_html: boolean,
+    in_reply_to?: string,
+    references?: string,
+};
+
+const sanitizeHeaderValue = (value?: string): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const cleaned = value.replace(/[\r\n]+/g, ' ').trim();
+    return cleaned || undefined;
+};
+
+const buildReplyHeaders = (
+    reqJson: Pick<SendMailPayload, 'in_reply_to' | 'references'>
+): Record<string, string> | undefined => {
+    const inReplyTo = sanitizeHeaderValue(reqJson.in_reply_to);
+    const references = sanitizeHeaderValue(reqJson.references) || inReplyTo;
+    const headers: Record<string, string> = {};
+    if (inReplyTo) headers['In-Reply-To'] = inReplyTo;
+    if (references) headers['References'] = references;
+    return Object.keys(headers).length ? headers : undefined;
+};
+
 export const sendMailToVerifyAddress = async (
     c: Context<HonoCustomType>, address: string,
-    reqJson: {
-        from_name: string, to_mail: string, to_name: string,
-        subject: string, content: string, is_html: boolean
-    }
+    reqJson: SendMailPayload
 ): Promise<void> => {
     const {
         from_name, to_mail, to_name,
@@ -46,6 +71,12 @@ export const sendMailToVerifyAddress = async (
     msg.setSender(from_name ? { name: from_name, addr: address } : address);
     msg.setRecipient(to_name ? { name: to_name, addr: to_mail } : to_mail);
     msg.setSubject(subject);
+    const replyHeaders = buildReplyHeaders(reqJson);
+    if (replyHeaders) {
+        for (const [k, v] of Object.entries(replyHeaders)) {
+            msg.setHeader(k, v);
+        }
+    }
     msg.addMessage({
         contentType: is_html ? 'text/html' : 'text/plain',
         data: content
@@ -57,39 +88,37 @@ export const sendMailToVerifyAddress = async (
 
 export const sendMailByBinding = async (
     c: Context<HonoCustomType>, address: string,
-    reqJson: {
-        from_name: string, to_mail: string, to_name: string,
-        subject: string, content: string, is_html: boolean
-    }
+    reqJson: SendMailPayload
 ): Promise<void> => {
     const {
         from_name, to_mail, to_name,
         subject, content, is_html
     } = reqJson;
+    const replyHeaders = buildReplyHeaders(reqJson);
     await c.env.SEND_MAIL.send({
         from: from_name ? { email: address, name: from_name } : address,
         to: to_name ? [`${to_name} <${to_mail}>`] : [to_mail],
         subject,
         ...(is_html ? { html: content } : { text: content }),
+        ...(replyHeaders ? { headers: replyHeaders } : {}),
     });
 }
 
 const sendMailByResend = async (
     c: Context<HonoCustomType>, address: string,
-    reqJson: {
-        from_name: string, to_mail: string, to_name: string,
-        subject: string, content: string, is_html: boolean
-    }
+    reqJson: SendMailPayload
 ): Promise<void> => {
     const mailDomain = getMailDomain(address);
     const token = c.env[
         `RESEND_TOKEN_${mailDomain.replace(/\./g, "_").toUpperCase()}`
     ] || c.env.RESEND_TOKEN;
     const resend = new Resend(token);
+    const replyHeaders = buildReplyHeaders(reqJson);
     const { data, error } = await resend.emails.send({
         from: reqJson.from_name ? `${reqJson.from_name} <${address}>` : address,
         to: reqJson.to_name ? `${reqJson.to_name} <${reqJson.to_mail}>` : reqJson.to_mail,
         subject: reqJson.subject,
+        ...(replyHeaders ? { headers: replyHeaders } : {}),
         ...(reqJson.is_html ? {
             html: reqJson.content,
         } : {
@@ -104,12 +133,10 @@ const sendMailByResend = async (
 
 const sendMailBySmtp = async (
     c: Context<HonoCustomType>, address: string,
-    reqJson: {
-        from_name: string, to_mail: string, to_name: string,
-        subject: string, content: string, is_html: boolean
-    },
+    reqJson: SendMailPayload,
     smtpOptions: WorkerMailerOptions
 ): Promise<void> => {
+    const replyHeaders = buildReplyHeaders(reqJson);
     await WorkerMailer.send(
         smtpOptions,
         {
@@ -123,17 +150,15 @@ const sendMailBySmtp = async (
             },
             subject: reqJson.subject,
             text: reqJson.is_html ? undefined : reqJson.content,
-            html: reqJson.is_html ? reqJson.content : undefined
+            html: reqJson.is_html ? reqJson.content : undefined,
+            ...(replyHeaders ? { headers: replyHeaders } : {}),
         }
     )
 }
 
 export const sendMail = async (
     c: Context<HonoCustomType>, address: string,
-    reqJson: {
-        from_name: string, to_mail: string, to_name: string,
-        subject: string, content: string, is_html: boolean
-    },
+    reqJson: SendMailPayload,
     options?: {
         isAdmin?: boolean
     }
@@ -264,8 +289,8 @@ api.post('/external/api/send_mail', async (c) => {
     const body = await c.req.json();
     try {
         const { address } = await verifyAddressToken(c, body?.token);
-        const { from_name, to_mail, to_name, subject, content, is_html } = body;
-        const reqJson = { from_name, to_mail, to_name, subject, content, is_html };
+        const { from_name, to_mail, to_name, subject, content, is_html, in_reply_to, references } = body;
+        const reqJson = { from_name, to_mail, to_name, subject, content, is_html, in_reply_to, references };
         await sendMail(c, address as string, reqJson);
         return c.json({ status: "ok" })
     } catch (e) {

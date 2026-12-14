@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
-import { newAddress, getAddressPrefix, generateRandomName } from './common'
+import { newAddress, getAddressPrefix } from './common'
+import { generateRandomName } from './utils/address_creation'
 import { getDomains } from './utils'
 
 /**

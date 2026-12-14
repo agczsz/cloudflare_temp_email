@@ -68,7 +68,10 @@ To avoid AI model token limits, the maximum email content length for processing 
 
 Configure Workers AI binding in `wrangler.toml`:
 
+Configure `AI_EXTRACT_MODE` in the existing `[vars]` section and put the AI binding in the top-level `[ai]` section.
+
 ```toml
+[vars]
 AI_EXTRACT_MODE = "ai"
 
 [ai]
@@ -81,7 +84,7 @@ Or add in Cloudflare Dashboard Worker settings:
 
 ## Address Allowlist (Optional)
 
-To control costs and resource usage, you can configure an address allowlist in the Admin console's **AI Extract Settings** page. The allowlist controls only Workers AI calls, not local rule mode; in `ai` mode, addresses outside the allowlist still use local rules to try extracting verification codes.
+To control costs and resource usage, you can configure an address allowlist in the Admin console's **AI Extract Settings** page. When enabled, only matching mailbox addresses can use Workers AI verification-code extraction or the site's [on-demand summaries and translations](#mail-processing), including when the configured provider is OpenAI or Claude. Local verification-code rules are not restricted; in `ai` mode, addresses outside the allowlist still fall back to local rules.
 
 ### Configuration
 
@@ -110,3 +113,34 @@ This configuration will only call Workers AI for:
 - `user@example.com` (exact match)
 - All emails under `@mydomain.com` (e.g., `test@mydomain.com`, `admin@mydomain.com`)
 - All emails starting with `admin` under `@company.com` (e.g., `admin@company.com`, `admin123@company.com`)
+
+## On-demand summaries and translations {#mail-processing}
+
+Set `ENABLE_MAIL_PROCESSING = true` and configure a valid `MAIL_PROCESSING_PROVIDER` to show **Summarize** and **Translate** in the mail actions. Summaries can be dismissed. Translation replaces the subject and body in the reader. The model is asked to preserve HTML layout and links, but results may vary. Select **Show original** to switch back. Both follow the interface language by default. Expand **Mail AI Assistant** at the bottom of **Mailbox Settings** to choose a different translation language; only this browser saves the preference. Opening a message never calls the model. Results are not saved, the original message is unchanged, and no database migration is needed.
+
+| Provider | Value | Setup |
+| --- | --- | --- |
+| Workers AI | `workers-ai` | Bind `AI` to the Worker. The default model is `@cf/meta/llama-3.1-8b-instruct-fast`. |
+| OpenAI Chat Completions | `openai-chat` | Set `MAIL_PROCESSING_MODEL` and the `MAIL_PROCESSING_API_KEY` secret. |
+| OpenAI Responses | `openai-responses` | Set `MAIL_PROCESSING_MODEL` and the `MAIL_PROCESSING_API_KEY` secret. |
+| Claude Messages | `claude-messages` | Set `MAIL_PROCESSING_MODEL` and the `MAIL_PROCESSING_API_KEY` secret. |
+
+`ENABLE_MAIL_PROCESSING` controls only the site's AI summary and translation service. It is off by default and does not affect `ENABLE_AI_EMAIL_EXTRACT`. For an external provider you can optionally set `MAIL_PROCESSING_BASE_URL` to an HTTPS API prefix, such as `https://api.openai.com/v1`; the Worker appends the protocol-specific path.
+
+Optionally set `MAIL_PROCESSING_SUMMARY_PROMPT` and `MAIL_PROCESSING_TRANSLATION_PROMPT` in the Worker to replace each action's default style instructions. The action and target language still come from the request.
+
+By default the browser supplies the subject and body. Set `ENABLE_MAIL_PROCESSING_READ_FROM_SERVER = true` to have the Worker read and parse the original message after checking mailbox ownership. The model receives only the content needed for the action, not the raw message or separate attachments. HTML can include links and inline content. Both modes use `MAIL_PROCESSING_MAX_INPUT_LENGTH` (24,000 characters by default); model context and output limits still apply. Use the address allowlist and Worker rate limiter on public deployments; AI requests do not count toward the existing shared daily IP limit.
+
+The site model uses the existing address allowlist under **AI Extract Settings**. When enabled, only matching mailboxes can use the site model; otherwise it is available to all mailboxes. Configure the site model and prompts in the Worker.
+
+### Browser-configured models {#custom-mail-models}
+
+Set `ENABLE_CUSTOM_MAIL_PROCESSING = true` to show the **Custom model** form in **Mailbox Settings → Mail AI Assistant** for mailboxes without access to a site model. This flag is off by default and works even if no site model is configured. If the Worker cannot verify access to a configured site model, custom models are unavailable until it can check again. The existing allowlist and automatic verification-code extraction are unchanged.
+
+Select **Configure model**, choose OpenAI Chat Completions, OpenAI Responses, or Claude Messages, and enter an HTTPS API base URL (including the version prefix if required), a model name, and a dedicated API key. The profile is saved per mailbox in this browser; the key is kept only in the tab session. Use a trusted provider and avoid long-lived primary keys.
+
+By default, clicking **Summarize** or **Translate** sends the subject and body directly from the browser. Direct access requires the provider to allow this site's origin and the protocol's request headers (CORS). HTML translation uses the existing reader and asks the model to preserve links and layout; the result depends on the model.
+
+For optional **Use server-side proxy** on HTTPS, the main Worker must already have [`global_fetch_strictly_public`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public) in its `compatibility_flags`. Otherwise the preflight denies proxying before the browser sends email content or the key. Browser-direct mode does not need it. The flag is not enabled by default; before adding it, verify existing integrations that make requests within the Worker's zone.
+
+Users enter a public HTTPS model hostname. IP literals and local hostnames are not supported for proxying. The browser checks proxy availability and the URL with `GET /api/mails/custom-model?baseUrl=...` before sending email content and the API key to `POST /api/mails/:mail_id/custom-model`. The Worker checks the URL and mailbox ownership before forwarding, routes the request through the public Internet, and does not follow redirects or save, cache, or log the content or key. If proxying is unavailable, uncheck **Use server-side proxy** and save to connect directly; the app never switches automatically.

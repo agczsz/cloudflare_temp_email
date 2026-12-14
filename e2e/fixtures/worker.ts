@@ -2,8 +2,21 @@ import { Hono } from 'hono';
 import worker from '../../worker/src/worker';
 import { CONSTANTS } from '../../worker/src/constants';
 import mailApi from './mail-api';
+import { mailProcessingTestEnv } from './mail-processing';
+import { telegramMock } from './telegram-transport';
 
 const testApi = new Hono<HonoCustomType>();
+testApi.get('/s3/test-bucket/', c => {
+  const prefix = c.req.query('prefix');
+  if (c.req.query('list-type') !== '2' || !prefix || !/^[a-z0-9@._-]+\/$/.test(prefix)) {
+    return c.text('Expected an S3 list request with a mailbox prefix', 400);
+  }
+  return c.body(
+    `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Contents><Key>${prefix}attachment.txt</Key></Contents></ListBucketResult>`,
+    200,
+    { 'Content-Type': 'application/xml' },
+  );
+});
 testApi.post('/seed_mail', c => mailApi.seedMail(c.req.raw, c.env));
 testApi.post('/receive_mail', c => mailApi.receiveMail(c.req.raw, c.env, c.executionCtx as ExecutionContext));
 testApi.post('/expire_redeem_code', async c => {
@@ -11,6 +24,16 @@ testApi.post('/expire_redeem_code', async c => {
   const { meta } = await c.env.DB.prepare("UPDATE redeem_codes SET expires_at = '2020-01-01T00:00:00.000Z' WHERE code = ?")
     .bind(code).run();
   return c.json({ updated: meta.changes });
+});
+testApi.get('/raw_mail_chunks', async c => {
+  const mailId = c.req.query('mail_id');
+  const chunkKey = c.req.query('chunk_key') ?? (mailId ? await c.env.DB.prepare(
+    'SELECT raw_chunk_key FROM raw_mails WHERE id = ?'
+  ).bind(mailId).first<string | null>('raw_chunk_key') : null);
+  const count = chunkKey ? await c.env.DB.prepare(
+    'SELECT COUNT(*) AS count FROM raw_mail_chunks WHERE chunk_key = ?'
+  ).bind(chunkKey).first<number>('count') : 0;
+  return c.json({ chunk_key: chunkKey, count });
 });
 testApi.get('/telegram_binding', async c => {
   const userId = c.req.query('userId');
@@ -27,19 +50,59 @@ testApi.post('/telegram_binding', async c => {
 });
 
 const app = new Hono<HonoCustomType>();
+app.use('*', async (c, next) => {
+  const token = c.req.header('x-test-telegram-session');
+  const { TEST_TELEGRAM_API_URL: apiRoot, TEST_TELEGRAM_KV: telegramKV } = c.env as Bindings & {
+    TEST_TELEGRAM_API_URL?: string;
+    TEST_TELEGRAM_KV?: KVNamespace;
+  };
+  if (!token || !apiRoot || !telegramKV) return next();
+  c.env = {
+    ...c.env,
+    KV: telegramKV,
+    TELEGRAM_BOT_TOKEN: token,
+    TELEGRAM_WEBHOOK_SECRET: c.req.header('x-test-telegram-webhook-secret'),
+    TG_ALLOW_USER_LANG: true,
+    ENABLE_TG_PUSH_ATTACHMENT: true,
+  };
+  return telegramMock.run({ apiRoot, token }, next);
+});
 app.route('/__test', testApi);
 app.all('*', async c => {
   const passwordMode = c.req.header('x-test-address-password-mode');
-  const env = passwordMode ? {
+  const expiryMode = c.req.header('x-test-address-expiry-mode');
+  const customMailProcessing = c.req.header('x-test-custom-mail-processing');
+  const env = {
     ...c.env,
-    ADDRESS_PASSWORD_LOGIN_ONLY: true,
-    ENABLE_ADDRESS_PASSWORD: passwordMode === 'password-only',
-  } : c.env;
+    ...(passwordMode ? {
+      ADDRESS_PASSWORD_LOGIN_ONLY: true,
+      ENABLE_ADDRESS_PASSWORD: passwordMode === 'password-only',
+    } : {}),
+    ...(expiryMode !== undefined ? {
+      ENABLE_ADDRESS_EXPIRY: expiryMode === 'enabled',
+    } : {}),
+    ...(customMailProcessing !== undefined ? { ENABLE_CUSTOM_MAIL_PROCESSING: customMailProcessing } : {}),
+  };
   const batchFailure = c.req.header('x-test-fail-db-batch');
   const kvFailure = c.req.header('x-test-fail-kv');
-  const DB = batchFailure ? {
-    prepare: c.env.DB.prepare.bind(c.env.DB),
-    batch: async () => {
+  const allowlistFailure = c.req.header('x-test-fail-ai-allowlist');
+  const mockedMailProvider = c.req.header('x-test-mail-processing-provider');
+  const DB = batchFailure || allowlistFailure || mockedMailProvider ? {
+    prepare(query: string) {
+      if ((allowlistFailure || mockedMailProvider) && query === 'SELECT value FROM settings WHERE key = ?') {
+        return { bind: (key: string) => {
+          if (key !== CONSTANTS.AI_EXTRACT_SETTINGS_KEY) return c.env.DB.prepare(query).bind(key);
+          return { first: async () => {
+            if (allowlistFailure === 'read') throw new Error('Injected AI allowlist read failure');
+            if (allowlistFailure === 'json') return '{invalid json';
+            return c.req.header('x-test-ai-allowlist') ?? null;
+          } };
+        } };
+      }
+      return c.env.DB.prepare(query);
+    },
+    batch: async (statements: D1PreparedStatement[]) => {
+      if (!batchFailure) return c.env.DB.batch(statements);
       if (batchFailure === 'throw') throw new Error('Injected database batch failure');
       return [{ success: false }];
     },
@@ -58,13 +121,23 @@ app.all('*', async c => {
   }) : c.env.KV;
   const sitePasswords = c.req.header('x-test-site-passwords');
   const bindings = {
-    ...env, DB, KV,
+    ...env, DB, KV, ...mailProcessingTestEnv(c.req.raw, env),
     ...(sitePasswords !== undefined ? { PASSWORDS: JSON.parse(sitePasswords) } : {}),
+    ...(c.req.header('x-test-s3') === 'true' ? {
+      S3_ENDPOINT: `http://127.0.0.1:${new URL(c.req.url).port}/__test/s3`,
+      S3_BUCKET: 'test-bucket',
+      S3_ACCESS_KEY_ID: 'e2e-s3-key',
+      S3_SECRET_ACCESS_KEY: 'e2e-s3-secret',
+    } : {}),
   };
-  if (!c.req.header('x-test-await-background')) return worker.fetch(c.req.raw, bindings, c.executionCtx);
+  // Local workerd is HTTP; simulate the HTTPS URL Cloudflare supplies after TLS termination.
+  const request = c.req.header('x-test-https') === 'true'
+    ? new Request(c.req.url.replace(/^http:/, 'https:'), c.req.raw)
+    : c.req.raw;
+  if (!c.req.header('x-test-await-background')) return worker.fetch(request, bindings, c.executionCtx);
 
   const tasks: Promise<unknown>[] = [];
-  const response = await worker.fetch(c.req.raw, bindings, {
+  const response = await worker.fetch(request, bindings, {
     waitUntil(task) {
       tasks.push(task);
       c.executionCtx.waitUntil(task);

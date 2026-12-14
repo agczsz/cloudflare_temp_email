@@ -1,13 +1,14 @@
 /**
  * Node entry point for cloudflare_temp_email on a VPS.
  *
- * Reuses the worker code unchanged (HTTP app, email handler, scheduled
- * cleanup) and provides VPS implementations for the Cloudflare bindings:
+ * Reuses the official worker code (HTTP API, email handler, scheduled cleanup,
+ * official SMTP_CONFIG via worker-mailer) and provides minimal VPS adapters:
  *   DB            -> SQLite file (D1-compatible adapter, better-sqlite3)
  *   KV            -> SQLite-backed key/value store
- *   AI            -> Workers AI REST API (reserved key slot in config.json)
+ *   AI            -> Workers AI REST API (optional)
  *   RATE_LIMITER  -> in-memory fixed window
  *   ASSETS        -> static files from the built frontend dist
+ *   cloudflare:sockets -> Node.js net/tls adapter for official worker-mailer
  *
  * Listens on:
  *   PORT      (HTTP API + frontend, default 48321)
@@ -25,9 +26,6 @@ import { createAiBinding } from "./ai";
 import { createRateLimiter } from "./ratelimit";
 import { createAssets } from "./assets";
 import { startSmtpServer } from "./smtp";
-import { ensureDkimKeys, createMailer } from "./sendmail";
-import { startSubmitServer } from "./submit";
-import { startImapServer } from "./imap";
 import type { ServerConfig } from "./config";
 
 function migrate(db: D1Database, dbFile: string): void {
@@ -77,16 +75,6 @@ async function main() {
         RATE_LIMITER: createRateLimiter(cfg),
         ASSETS: createAssets(cfg.FRONTEND_DIST),
     };
-    // outbound sending: SEND_MAIL-compatible mailer over nodemailer
-    // (direct-to-MX by default, or relay via SEND_RELAY_HOST); domain scoping
-    // via SEND_MAIL_DOMAINS applies inside the worker
-    const dkimKeys = ensureDkimKeys({ ...cfg, DOMAINS: domains, DEFAULT_DOMAINS: defaultDomains });
-    for (const info of dkimKeys.values()) {
-        console.log(`[dkim] publish DNS record: ${info.dnsRecord}`);
-    }
-    const mailer = createMailer(cfg, dkimKeys);
-    env.SEND_MAIL = mailer;
-    env.SEND_MAIL_DOMAINS = allDomains;
 
     // @hono/node-server calls fetch(request) without env — inject ours here.
     const nodeFetch = (request: Request) =>
@@ -96,6 +84,7 @@ async function main() {
         console.log(`[http] listening on http://${info.address}:${info.port} (frontend: ${cfg.FRONTEND_DIST})`);
         console.log(`[http] domains: ${allDomains.join(", ")}`);
         console.log(`[http] ai binding: ${env.AI ? "REST (key configured)" : "not configured -> regex fallback"}`);
+        console.log(`[http] outbound mail: ${cfg.SMTP_CONFIG ? "official SMTP_CONFIG (worker-mailer)" : "not configured"}`);
     });
 
     startSmtpServer({
@@ -103,43 +92,13 @@ async function main() {
         host: cfg.SMTP_HOST || "0.0.0.0",
         allowedDomains: allDomains,
         onMessage: (message) => worker.email(message as any, env, { waitUntil: () => { } } as any),
-        forward: async (message, rcptTo) => {
-            await mailer.send({ from: message.from, to: rcptTo, raw: message.raw });
+        forward: async (_message, rcptTo) => {
+            console.warn(`[smtp] external forward to ${rcptTo} skipped (Cloudflare Email Routing forward is unavailable on VPS)`);
         },
-        reply: async (message) => {
-            await mailer.send(message);
+        reply: async () => {
+            console.warn("[smtp] EmailMessage.reply skipped (Cloudflare Email Routing reply is unavailable on VPS)");
         },
     });
-
-    // optional mail-client ports: SMTPS submission (:465) + IMAPS (:993)
-    const tls = resolveTls(cfg, allDomains);
-    if (Number(cfg.SMTP_SSL_PORT ?? 465) > 0 && tls) {
-        startSubmitServer({
-            port: Number(cfg.SMTP_SSL_PORT ?? 465),
-            host: cfg.HOST || "0.0.0.0",
-            cert: tls.defaultCert,
-            key: tls.defaultKey,
-            sniOptions: tls.sniOptions,
-            d1,
-            domains: allDomains,
-            transporter: mailer,
-        });
-    } else {
-        console.log("[submit] SMTPS disabled (SMTP_SSL_PORT=0 or no TLS cert)");
-    }
-    if (Number(cfg.IMAP_SSL_PORT ?? 993) > 0 && tls) {
-        startImapServer({
-            port: Number(cfg.IMAP_SSL_PORT ?? 993),
-            host: cfg.HOST || "0.0.0.0",
-            cert: tls.defaultCert,
-            key: tls.defaultKey,
-            sniOptions: tls.sniOptions,
-            d1,
-            domains: allDomains,
-        });
-    } else {
-        console.log("[imap] IMAPS disabled (IMAP_SSL_PORT=0 or no TLS cert)");
-    }
 
     // daily scheduled cleanup (same handler the Workers cron triggered)
     const timer = setInterval(() => {
@@ -156,48 +115,6 @@ async function main() {
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
-}
-
-type TlsPair = { cert: string; key: string };
-
-type TlsConfig = {
-    defaultCert: string;
-    defaultKey: string;
-    sniOptions: Map<string, TlsPair>;
-};
-
-function resolveTls(cfg: ServerConfig, domains: string[]): TlsConfig | null {
-    const configured = cfg.TLS_CERTIFICATES;
-    const certMap: Record<string, { cert?: string; key?: string }> =
-        typeof configured === "string" ? JSON.parse(configured) : configured || {};
-    const sniOptions = new Map<string, TlsPair>();
-
-    for (const [domain, pair] of Object.entries(certMap)) {
-        if (!pair.cert || !pair.key || !fs.existsSync(pair.cert) || !fs.existsSync(pair.key)) {
-            throw new Error(`TLS_CERTIFICATES entry for ${domain} must reference existing cert and key files`);
-        }
-        sniOptions.set(domain.toLowerCase(), {
-            cert: fs.readFileSync(pair.cert, "utf8"),
-            key: fs.readFileSync(pair.key, "utf8"),
-        });
-    }
-
-    // Backward compatibility: a single certificate may still serve every domain.
-    if (!sniOptions.size && cfg.TLS_CERT_PATH && cfg.TLS_KEY_PATH &&
-        fs.existsSync(cfg.TLS_CERT_PATH) && fs.existsSync(cfg.TLS_KEY_PATH)) {
-        const pair = {
-            cert: fs.readFileSync(cfg.TLS_CERT_PATH, "utf8"),
-            key: fs.readFileSync(cfg.TLS_KEY_PATH, "utf8"),
-        };
-        for (const domain of domains) sniOptions.set(domain.toLowerCase(), pair);
-    }
-
-    if (!sniOptions.size) {
-        console.warn("[tls] no TLS certificate configured; SMTPS and IMAPS disabled");
-        return null;
-    }
-    const first = sniOptions.values().next().value as TlsPair;
-    return { defaultCert: first.cert, defaultKey: first.key, sniOptions };
 }
 
 main().catch((e) => {

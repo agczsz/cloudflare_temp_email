@@ -110,6 +110,7 @@ type Bindings = {
     // telegram config
     TELEGRAM_BOT_TOKEN: string
     TELEGRAM_WEBHOOK_HOST: string | undefined
+    TELEGRAM_WEBHOOK_SECRET: string | undefined
     TG_MAX_ADDRESS: number | undefined
     TG_BOT_INFO: string | object | undefined
     TG_ALLOW_USER_LANG: string | boolean | undefined
@@ -127,9 +128,22 @@ type Bindings = {
     AI_EXTRACT_MODE: string | undefined
     AI_EXTRACT_MODEL: string | undefined
 
+    ENABLE_MAIL_PROCESSING?: string | boolean
+    ENABLE_CUSTOM_MAIL_PROCESSING?: string | boolean
+    ENABLE_MAIL_PROCESSING_READ_FROM_SERVER?: string | boolean
+    MAIL_PROCESSING_MAX_INPUT_LENGTH?: string | number
+    MAIL_PROCESSING_PROVIDER?: string
+    MAIL_PROCESSING_MODEL?: string
+    MAIL_PROCESSING_BASE_URL?: string
+    MAIL_PROCESSING_API_KEY?: string
+    MAIL_PROCESSING_SUMMARY_PROMPT?: string
+    MAIL_PROCESSING_TRANSLATION_PROMPT?: string
+
     // gzip compression for raw_mails
     ENABLE_MAIL_GZIP: string | boolean | undefined
+    ENABLE_RAW_MAIL_CHUNKS: string | boolean | undefined
     ENABLE_MAIL_READ_STATUS: string | boolean | undefined
+    ENABLE_ADDRESS_EXPIRY: string | boolean | undefined
     CLEANUP_BATCH_SIZE: string | number | undefined
 }
 

@@ -1,7 +1,23 @@
 import { Context } from 'hono'
 
-import { commonParseMail, handleMailListQuery, updateAddressUpdatedAt } from '../common'
+import { handleMailListQuery, updateAddressUpdatedAt } from '../common'
+import { commonParseMail } from '../utils/mail_parser'
 import { resolveRawEmailRow } from '../gzip'
+
+const getHeaderValue = (
+    headers: Record<string, string>[] | undefined,
+    name: string
+): string => {
+    if (!Array.isArray(headers)) return '';
+    const lower = name.toLowerCase();
+    for (const h of headers) {
+        const key = (h.key ?? h.name ?? '').toLowerCase();
+        if (key === lower) {
+            return String(h.value ?? '').trim();
+        }
+    }
+    return '';
+};
 
 const toParsedMailRow = async (row: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const raw = typeof row.raw === 'string' ? row.raw : '';
@@ -13,6 +29,9 @@ const toParsedMailRow = async (row: Record<string, unknown>): Promise<Record<str
         subject: parsed?.subject ?? '',
         text: parsed?.text ?? '',
         html: parsed?.html ?? '',
+        message_id: getHeaderValue(parsed?.headers, 'message-id'),
+        in_reply_to: getHeaderValue(parsed?.headers, 'in-reply-to'),
+        references: getHeaderValue(parsed?.headers, 'references'),
         attachments: (parsed?.attachments ?? []).map(a => ({
             filename: a.filename,
             mimeType: a.mimeType,
@@ -45,7 +64,7 @@ const getParsedMail = async (c: Context<HonoCustomType>) => {
         `SELECT * FROM raw_mails where id = ? and address = ?`
     ).bind(mail_id, address).first();
     if (!row) return c.json(null);
-    const resolved = await resolveRawEmailRow(row);
+    const resolved = await resolveRawEmailRow(c.env.DB, row);
     return c.json(await toParsedMailRow(resolved as Record<string, unknown>));
 };
 

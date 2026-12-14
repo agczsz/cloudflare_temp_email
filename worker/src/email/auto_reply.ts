@@ -39,6 +39,11 @@ export const auto_reply = async (
                 }
                 const msg = createMimeMessage();
                 msg.setHeader("In-Reply-To", message_id);
+                const existingReferences = message.headers.get("References");
+                const references = existingReferences
+                    ? `${existingReferences.trim()} ${message_id}`
+                    : message_id;
+                msg.setHeader("References", references);
                 msg.setSender({
                     name: results.name || results.address,
                     addr: results.address

@@ -6,6 +6,7 @@ import { handleMailListQuery, deleteAddressWithData, updateAddressUpdatedAt } fr
 import { resolveRawEmailRow } from '../gzip'
 import { getSendBalanceState } from './send_balance';
 import { renewAddressPasswordLoginToken } from '../address_auth';
+import { getMailProcessingProviderForAddress } from '../mail_ai_processing';
 
 const listMails = async (c: Context<HonoCustomType>) => {
     const { address } = c.get("jwtPayload")
@@ -45,7 +46,7 @@ const getMail = async (c: Context<HonoCustomType>) => {
         `SELECT * FROM raw_mails where id = ? and address = ?`
     ).bind(mail_id, address).first();
     if (!result) return c.json(null);
-    return c.json(await resolveRawEmailRow(result));
+    return c.json(await resolveRawEmailRow(c.env.DB, result));
 };
 
 const deleteMail = async (c: Context<HonoCustomType>) => {
@@ -68,10 +69,14 @@ const getSettings = async (c: Context<HonoCustomType>) => {
     updateAddressUpdatedAt(c, address);
 
     const { balance } = await getSendBalanceState(c, address);
+    const mailProcessingProvider = await getMailProcessingProviderForAddress(c, address);
     return c.json({
         address: address,
         send_balance: balance || 0,
         new_address_token: await renewAddressPasswordLoginToken(c, c.get("jwtPayload")),
+        enableMailProcessing: Boolean(mailProcessingProvider),
+        enableCustomMailProcessing: mailProcessingProvider === null && getBooleanValue(c.env.ENABLE_CUSTOM_MAIL_PROCESSING),
+        enableMailProcessingReadFromServer: getBooleanValue(c.env.ENABLE_MAIL_PROCESSING_READ_FROM_SERVER),
     });
 };
 

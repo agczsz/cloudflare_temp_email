@@ -4,6 +4,7 @@ import i18n from "../i18n";
 import { sendMail } from "../mails_api/send_mail_api";
 import { ensureSendMailLimit, increaseSendMailLimitCount } from "../mails_api/send_mail_limit_utils";
 import { getMailDomain } from "../utils";
+import { decodeBase64Attachment } from "./send_mail_attachments";
 
 const getAdminSendMailErrorMessage = (
     msgs: ReturnType<typeof i18n.getMessagesbyContext>,
@@ -27,7 +28,8 @@ export const sendMailbyAdmin = async (c: Context<HonoCustomType>) => {
     const {
         from_name, from_mail,
         to_mail, to_name,
-        subject, content, is_html
+        subject, content, is_html,
+        in_reply_to, references,
     } = reqJson;
     try {
         await sendMail(c, from_mail, {
@@ -37,6 +39,8 @@ export const sendMailbyAdmin = async (c: Context<HonoCustomType>) => {
             subject: subject,
             content: content,
             is_html: is_html,
+            in_reply_to: in_reply_to,
+            references: references,
         }, {
             isAdmin: true
         })
@@ -87,7 +91,7 @@ export const sendMailByBindingAdmin = async (c: Context<HonoCustomType>) => {
             ...(cc ? { cc } : {}),
             ...(bcc ? { bcc } : {}),
             ...(replyTo ? { replyTo } : {}),
-            ...(attachments && attachments.length ? { attachments } : {}),
+            ...(attachments && attachments.length ? { attachments: attachments.map(decodeBase64Attachment) } : {}),
             ...(headers ? { headers } : {}),
         });
         await increaseSendMailLimitCount(c);

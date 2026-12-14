@@ -68,7 +68,10 @@
 
 需要在 `wrangler.toml` 中配置 Workers AI 绑定：
 
+在现有 `[vars]` 中配置 `AI_EXTRACT_MODE`，并在顶层 `[ai]` 中配置 AI 绑定。
+
 ```toml
+[vars]
 AI_EXTRACT_MODE = "ai"
 
 [ai]
@@ -81,7 +84,7 @@ binding = "AI"
 
 ## 地址白名单（可选）
 
-为了控制成本和资源使用，可以在 Admin 控制台的 **AI 提取设置** 页面配置地址白名单。白名单只控制 Workers AI 调用，不限制本地规则模式；`ai` 模式下未命中白名单的地址仍会使用本地规则尝试提取验证码。
+为了控制成本和资源使用，可以在 Admin 控制台的 **AI 提取设置** 页面配置地址白名单。启用后，只有命中的邮箱地址能使用 Workers AI 提取验证码，或使用站点提供的[按需摘要和翻译](#mail-processing)；后者配置为 OpenAI 或 Claude 时也受此限制。本地验证码提取规则不受限制，`ai` 模式下未命中的地址仍会回退到本地规则。
 
 ### 配置说明
 
@@ -110,3 +113,34 @@ admin*@company.com
 - `user@example.com`（精确匹配）
 - 所有 `@mydomain.com` 的邮箱（如 `test@mydomain.com`、`admin@mydomain.com`）
 - 所有 `admin` 开头的 `@company.com` 邮箱（如 `admin@company.com`、`admin123@company.com`）
+
+## 按需摘要和翻译 {#mail-processing}
+
+设置 `ENABLE_MAIL_PROCESSING = true` 并配置有效的 `MAIL_PROCESSING_PROVIDER` 后，邮件操作栏会显示「摘要」和「翻译」。摘要可关闭；翻译会在阅读区替换标题和正文。提示词要求模型保留 HTML 排版和链接，实际结果以模型输出为准。点击「查看原文」即可恢复。默认跟随界面语言；展开邮箱设置底部的「邮件 AI 助手」可另选翻译目标语言，仅保存在当前浏览器。打开邮件不会调用模型，不保存结果、不修改原文，也无需数据库迁移。
+
+| 接入方式 | 配置值 | 所需配置 |
+| --- | --- | --- |
+| Workers AI | `workers-ai` | 给 Worker 添加 `AI` 绑定，默认模型为 `@cf/meta/llama-3.1-8b-instruct-fast`。 |
+| OpenAI Chat Completions | `openai-chat` | 设置 `MAIL_PROCESSING_MODEL` 和 `MAIL_PROCESSING_API_KEY` Secret。 |
+| OpenAI Responses | `openai-responses` | 设置 `MAIL_PROCESSING_MODEL` 和 `MAIL_PROCESSING_API_KEY` Secret。 |
+| Claude Messages | `claude-messages` | 设置 `MAIL_PROCESSING_MODEL` 和 `MAIL_PROCESSING_API_KEY` Secret。 |
+
+`ENABLE_MAIL_PROCESSING` 只控制站点提供的 AI 摘要和翻译服务，默认关闭，不影响 `ENABLE_AI_EMAIL_EXTRACT`。外部服务可通过 `MAIL_PROCESSING_BASE_URL` 指定 HTTPS API 前缀，例如 `https://api.openai.com/v1`；后端负责追加接口路径。
+
+可在 Worker 设置 `MAIL_PROCESSING_SUMMARY_PROMPT` 和 `MAIL_PROCESSING_TRANSLATION_PROMPT`，分别替换两种操作的默认风格指令。实际操作和目标语言仍以请求为准。
+
+默认由浏览器提供标题和正文。设置 `ENABLE_MAIL_PROCESSING_READ_FROM_SERVER = true` 后，Worker 校验邮件归属，再读取并解析原信。模型只接收处理所需的内容，不接收原始邮件或单独的附件；HTML 可能包含链接和内嵌内容。两种模式共用 `MAIL_PROCESSING_MAX_INPUT_LENGTH`（默认 24,000 字符），仍受模型上下文和输出限制。公开部署建议启用地址白名单和 Worker 限流；AI 请求不计入现有的 IP 共享日配额。
+
+站点模型共用后台 **AI 提取设置** 的地址白名单。未启用白名单时，所有邮箱可使用站点模型；启用白名单时，只有命中的邮箱才能使用站点模型。站点模型和提示词通过 Worker 配置。
+
+### 浏览器自定义模型 {#custom-mail-models}
+
+设置 `ENABLE_CUSTOM_MAIL_PROCESSING = true` 后，无法使用站点模型的邮箱可在 **邮箱设置 → 邮件 AI 助手** 中看到「自定义模型」。开关默认关闭，不要求先配置站点模型。若 Worker 无法确认已配置的站点模型的使用权限，则暂停开放自定义模型，直到可以重新确认。不改变原有白名单和自动验证码提取。
+
+点击「配置模型」，选择 OpenAI Chat Completions、OpenAI Responses 或 Claude Messages，填写 HTTPS API 地址（必要时带版本前缀）、模型名和专用 API Key。配置按邮箱保存在浏览器，密钥只保留在当前标签页会话中。请使用可信服务，避免使用长期主密钥。
+
+默认在点击「摘要」或「翻译」时由浏览器直接向模型发送主题和正文。直连要求模型服务通过 CORS 允许本站来源及对应协议的请求头。HTML 翻译复用原有阅读器并要求模型保留链接和排版，实际结果取决于模型。
+
+如需在 HTTPS 站点使用「使用服务端代理」，主 Worker 的 `compatibility_flags` 必须已包含 [`global_fetch_strictly_public`](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public)。否则预检会拒绝代理，浏览器不会提交邮件内容或密钥。浏览器直连不需要此设置。该标志默认不启用；如需添加，请先验证已有的同区域集成。
+
+由用户填写模型的公网 HTTPS 域名。服务端代理不支持直接填写 IP 或本地域名。浏览器先通过 `GET /api/mails/custom-model?baseUrl=...` 检查代理和地址，再通过 `POST /api/mails/:mail_id/custom-model` 提交邮件内容和密钥。Worker 代发前会校验地址和邮件归属，只通过公网连接，不跟随重定向，不存储、不缓存、不记录内容或密钥。代理不可用时，取消勾选「使用服务端代理」并保存即可改用直连，不会自动切换。

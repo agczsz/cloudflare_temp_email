@@ -9,7 +9,7 @@ const bounds = (from, to) => ({ from: `${day(from)} 00:00:00`, to: `${day(to + 1
 const apiUrl = new URL('../../../worker/src/admin_api/statistics_api.ts', import.meta.url);
 const createApi = async () => {
     const source = `const i18n = { getMessagesbyContext: () => ({ InvalidStatisticsRangeMsg: 'range', InvalidStatisticsGranularityMsg: 'granularity' }) };
-        ${readFileSync(apiUrl, 'utf8').replace(/^import .*\r?\n/gm, '')}`;
+        ${readFileSync(apiUrl, 'utf8').replace(/^import .*\n/gm, '')}`;
     return (await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString('base64')}`)).default;
 };
 const fixture = () => {

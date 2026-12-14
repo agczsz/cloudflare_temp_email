@@ -5,16 +5,55 @@ function humanFileSize(size) {
     return parseFloat((size / Math.pow(1024, i)).toFixed(2)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
 }
 
+function extractHeaderFromRaw(raw, headerName) {
+    if (typeof raw !== 'string' || !raw) return '';
+    const sepIndex = raw.search(/\r?\n\r?\n/);
+    const headerBlock = sepIndex === -1 ? raw : raw.slice(0, sepIndex);
+    const lines = headerBlock.split(/\r?\n/);
+    const target = headerName.toLowerCase();
+    for (let i = 0; i < lines.length; i++) {
+        let line = lines[i];
+        while (i + 1 < lines.length && /^[ \t]/.test(lines[i + 1])) {
+            line += ' ' + lines[i + 1].trim();
+            i++;
+        }
+        const colon = line.indexOf(':');
+        if (colon > 0 && line.slice(0, colon).trim().toLowerCase() === target) {
+            return line.slice(colon + 1).trim();
+        }
+    }
+    return '';
+}
+
+function getHeaderFromList(headers, headerName) {
+    if (!Array.isArray(headers)) return '';
+    const target = headerName.toLowerCase();
+    for (const h of headers) {
+        const key = String(h?.key ?? h?.name ?? '').toLowerCase();
+        if (key === target) {
+            return String(h?.value ?? '').trim();
+        }
+    }
+    return '';
+}
+
 export async function processItem(item) {
     // Try to parse the email using mail-parser-wasm
     item.originalSource = item.source;
+    item.messageId = extractHeaderFromRaw(item.raw, 'message-id');
+    item.inReplyTo = extractHeaderFromRaw(item.raw, 'in-reply-to');
+    item.references = extractHeaderFromRaw(item.raw, 'references');
     try {
         const { parse_message } = await import('mail-parser-wasm');
         const parsedEmail = parse_message(item.raw);
         item.source = parsedEmail.sender || item.source;
         item.subject = parsedEmail.subject || '';
+        item.messageId = getHeaderFromList(parsedEmail.headers, 'message-id') || item.messageId;
+        item.inReplyTo = getHeaderFromList(parsedEmail.headers, 'in-reply-to') || item.inReplyTo;
+        item.references = getHeaderFromList(parsedEmail.headers, 'references') || item.references;
         item.message = parsedEmail.body_html || parsedEmail.text || '';
         item.text = parsedEmail.text || '';
+        item.bodyFormat = parsedEmail.bodyFormat;
         item.attachments = parsedEmail.attachments?.map((a_item) => {
             const blob = new Blob(
                 [a_item.content],
@@ -46,9 +85,15 @@ export async function processItem(item) {
         if (parsedEmail.from?.address && parsedEmail.from.name) {
             item.source = `${parsedEmail.from.name} <${parsedEmail.from.address}>`;
         }
+        item.subjectIsPlaceholder = !parsedEmail.subject;
         item.subject = parsedEmail.subject || 'No Subject';
+        item.messageId = parsedEmail.messageId || getHeaderFromList(parsedEmail.headers, 'message-id') || item.messageId;
+        item.inReplyTo = parsedEmail.inReplyTo || getHeaderFromList(parsedEmail.headers, 'in-reply-to') || item.inReplyTo;
+        item.references = parsedEmail.references || getHeaderFromList(parsedEmail.headers, 'references') || item.references;
         item.message = parsedEmail.html || parsedEmail.text || item.raw;
         item.text = parsedEmail.text || '';
+        item.bodyFormat = parsedEmail.html ? 'html' : undefined;
+        if (parsedEmail.text) item.bodyFormat = parsedEmail.html ? 'both' : 'text';
         item.attachments = parsedEmail.attachments?.map((a_item) => {
             const blob = new Blob(
                 [a_item.content],
@@ -69,6 +114,7 @@ export async function processItem(item) {
     } catch (error) {
         console.log('Error parsing email with PostalMime');
         console.error(error);
+        item.subjectIsPlaceholder = true;
         item.subject = 'No Subject';
         item.message = item.raw;
     }

@@ -36,3 +36,49 @@ export const utcToLocalDate = (utcDate: string | null | undefined, useUTCDate: b
     }
     return utcDateString;
 }
+
+export const EXPIRY_PRESET_SECONDS: Record<string, number> = {
+    '1h': 3600,
+    '24h': 86400,
+    '3d': 259200,
+    '7d': 604800,
+    '30d': 2592000,
+};
+
+export const resolveExpiryPayload = (
+    expiryMode: string,
+    customExpiresAt: number | null | undefined,
+    nowMs: number = Date.now(),
+): { expiresAt?: string } | null => {
+    if (expiryMode === 'custom') {
+        if (
+            typeof customExpiresAt !== 'number'
+            || !Number.isFinite(customExpiresAt)
+            || Math.floor(customExpiresAt / 1000) <= Math.floor(nowMs / 1000)
+        ) {
+            return null;
+        }
+        const date = new Date(customExpiresAt);
+        if (Number.isNaN(date.getTime())) {
+            return null;
+        }
+        return { expiresAt: date.toISOString() };
+    }
+    const seconds = Object.hasOwn(EXPIRY_PRESET_SECONDS, expiryMode)
+        ? EXPIRY_PRESET_SECONDS[expiryMode]
+        : undefined;
+    if (seconds === undefined) return {};
+    return { expiresAt: new Date(nowMs + seconds * 1000).toISOString() };
+};
+
+export const isAddressExpiredAt = (
+    expiresAt: string | null | undefined,
+    nowMs: number = Date.now(),
+): boolean => {
+    if (!expiresAt) return false;
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(expiresAt)
+        ? `${expiresAt.replace(' ', 'T')}Z`
+        : expiresAt;
+    const ts = Date.parse(normalized);
+    return Number.isFinite(ts) && ts <= nowMs;
+};

@@ -4,14 +4,15 @@
     "DB_PATH": "./data/temp-email.db",
     "FRONTEND_DIST": "../frontend/dist",
 
-    "TITLE": "266666 Temp Mail",
+    "TITLE": "Temp Mail",
     "DEFAULT_LANG": "zh",
     "PREFIX": "",
-    "DOMAINS": ["266666.best"],
-    "DEFAULT_DOMAINS": ["266666.best"],
+    "DOMAINS": ["example.com"],
+    "DEFAULT_DOMAINS": ["example.com"],
 
     "JWT_SECRET": "CHANGE-ME-to-a-long-random-string",
     "ADMIN_PASSWORDS": ["CHANGE-ME-admin-password"],
+    "DEFAULT_SEND_BALANCE": 99999999,
     "ENABLE_USER_CREATE_EMAIL": true,
     "ENABLE_USER_DELETE_EMAIL": true,
     "DISABLE_USER_SYSTEM": false,
@@ -23,27 +24,26 @@
     "AI_API_KEY": "",
     "AI_ACCOUNT_ID": "",
 
-    "ENABLE_WEBHOOK": true,
-    "FRONTEND_URL": "https://mail.266666.best",
+    "ENABLE_WEBHOOK": false,
+    "FRONTEND_URL": "https://mail.example.com",
     "ENABLE_MAIL_GZIP": true,
     "ADDY_AUTH_TOKEN": "",
 
-    "SMTP_SSL_PORT": 465,
-    "IMAP_SSL_PORT": 993,
-    "TLS_CERTIFICATES": {},
-    "TLS_CERT_PATH": "",
-    "TLS_KEY_PATH": "",
-    "DKIM_SELECTOR": "smtp",
-    "HELLO_NAME": "",
-    "SEND_RELAY_HOST": "",
-    "SEND_RELAY_PORT": 587,
-    "SEND_RELAY_USER": "",
-    "SEND_RELAY_PASS": "",
-    "SEND_RELAY_TLS_INSECURE": false,
+    "SMTP_CONFIG": {
+        "example.com": {
+            "host": "smtp.example.com",
+            "port": 587,
+            "secure": false,
+            "startTls": true,
+            "authType": ["plain", "login"],
+            "credentials": {
+                "username": "relay@smtp.example.com",
+                "password": "CHANGE-ME"
+            }
+        }
+    },
 
     "RATE_LIMIT_COUNT": 60,
     "RATE_LIMIT_PERIOD": 60,
-
-    "ENABLE_WEBHOOK": false,
     "ENABLE_AUTO_REPLY": false
 }
