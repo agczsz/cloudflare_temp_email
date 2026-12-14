@@ -28,26 +28,40 @@ import { createAssets } from "./assets";
 import { startSmtpServer } from "./smtp";
 import type { ServerConfig } from "./config";
 
+function execStatementsBestEffort(db: D1Database, sql: string, label: string): void {
+    const cleaned = sql.replace(/--[^\r\n]*/g, "");
+    for (const rawStmt of cleaned.split(";")) {
+        const stmt = rawStmt.trim();
+        if (!stmt) continue;
+        try {
+            db.exec(`${stmt};`);
+        } catch (e: any) {
+            console.warn(`[db] ${label} statement skipped: ${String(e.message).split("\n")[0]}`);
+        }
+    }
+}
+
 function migrate(db: D1Database, dbFile: string): void {
     const repoRoot = path.resolve(import.meta.dirname ?? ".", "..", "..");
     const schemaFile = path.join(repoRoot, "db", "schema.sql");
-    if (fs.existsSync(schemaFile)) {
-        db.exec(fs.readFileSync(schemaFile, "utf8"));
+    const schemaSql = fs.existsSync(schemaFile) ? fs.readFileSync(schemaFile, "utf8") : "";
+    if (schemaSql) {
+        execStatementsBestEffort(db, schemaSql, "schema.sql");
         console.log(`[db] schema applied from db/schema.sql`);
     } else {
         console.warn(`[db] schema.sql not found at ${schemaFile}`);
     }
-    // apply dated migration patches best-effort (fresh DBs already have everything)
+    // apply dated migration patches statement-by-statement so ALTER TABLE adds new columns on existing DBs
     const dbDir = path.join(repoRoot, "db");
     if (fs.existsSync(dbDir)) {
         for (const f of fs.readdirSync(dbDir).sort()) {
             if (!f.endsWith(".sql") || f === "schema.sql") continue;
-            try {
-                db.exec(fs.readFileSync(path.join(dbDir, f), "utf8"));
-            } catch (e: any) {
-                console.warn(`[db] patch ${f} skipped: ${String(e.message).split("\n")[0]}`);
-            }
+            execStatementsBestEffort(db, fs.readFileSync(path.join(dbDir, f), "utf8"), f);
         }
+    }
+    // second pass ensures schema.sql indexes referencing newly migrated columns are created
+    if (schemaSql) {
+        execStatementsBestEffort(db, schemaSql, "schema.sql (post-patch)");
     }
     void dbFile;
 }
