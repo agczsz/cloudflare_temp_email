@@ -2,7 +2,7 @@ import { Context, Hono } from 'hono'
 import { verifyAddressToken } from '../address_auth';
 import { createMimeMessage } from 'mimetext';
 import { Resend } from 'resend';
-import { WorkerMailer, WorkerMailerOptions } from 'worker-mailer';
+import { Email, WorkerMailer, WorkerMailerOptions } from 'worker-mailer';
 
 import i18n from '../i18n';
 import { CONSTANTS } from '../constants'
@@ -31,6 +31,31 @@ api.post('/api/request_send_mail_access', async (c) => {
     return c.text(msgs.OperationFailedMsg, 500)
 })
 
+export type MailAttachmentInput = {
+    filename?: string;
+    content?: string | ArrayBuffer | Uint8Array;
+    data?: string | ArrayBuffer | Uint8Array;
+    type?: string;
+    mimeType?: string;
+    mime_type?: string;
+    contentType?: string;
+    content_type?: string;
+    disposition?: string;
+    inline?: boolean;
+    contentId?: string;
+    content_id?: string;
+    cid?: string;
+    encoding?: string;
+};
+
+type NormalizedAttachment = {
+    filename: string;
+    contentType: string;
+    base64: string;
+    inline: boolean;
+    contentId?: string;
+};
+
 type SendMailPayload = {
     from_name: string,
     to_mail: string,
@@ -40,12 +65,197 @@ type SendMailPayload = {
     is_html: boolean,
     in_reply_to?: string,
     references?: string,
+    attachments?: MailAttachmentInput[],
 };
 
 const sanitizeHeaderValue = (value?: string): string | undefined => {
     if (typeof value !== 'string') return undefined;
     const cleaned = value.replace(/[\r\n]+/g, ' ').trim();
     return cleaned || undefined;
+};
+
+const bytesToBase64 = (bytes: Uint8Array): string => {
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+};
+
+const utf8ToBase64 = (text: string): string => bytesToBase64(new TextEncoder().encode(text));
+
+const wrapBase64 = (b64: string): string =>
+    b64.replace(/\s+/g, '').replace(/.{1,76}/g, '$&\r\n').trimEnd();
+
+const normalizeAttachment = (
+    att: MailAttachmentInput,
+    index: number
+): NormalizedAttachment | null => {
+    if (!att || typeof att !== 'object') return null;
+    const rawContent = att.content ?? att.data;
+    if (rawContent === undefined || rawContent === null) return null;
+
+    let base64 = '';
+    if (rawContent instanceof Uint8Array) {
+        base64 = bytesToBase64(rawContent);
+    } else if (rawContent instanceof ArrayBuffer) {
+        base64 = bytesToBase64(new Uint8Array(rawContent));
+    } else if (typeof rawContent === 'string') {
+        const enc = (att.encoding || '').toLowerCase();
+        base64 = (enc === 'utf8' || enc === 'utf-8' || enc === 'text')
+            ? utf8ToBase64(rawContent)
+            : rawContent.replace(/\s+/g, '');
+    } else {
+        return null;
+    }
+    if (!base64) return null;
+
+    const rawCid = sanitizeHeaderValue(att.contentId ?? att.content_id ?? att.cid);
+    const cleanCid = rawCid ? rawCid.replace(/^<|>$/g, '').trim() : undefined;
+    const disposition = (att.disposition || '').toLowerCase();
+    const inline = att.inline === true || disposition === 'inline' || (disposition !== 'attachment' && Boolean(cleanCid));
+    const contentType = sanitizeHeaderValue(
+        att.contentType ?? att.content_type ?? att.type ?? att.mimeType ?? att.mime_type
+    ) || 'application/octet-stream';
+    const ext = contentType.split('/')[1]?.split(';')[0]?.replace(/[^a-z0-9]/gi, '') || 'bin';
+    const filename = sanitizeHeaderValue(att.filename) || `${inline ? 'inline' : 'attachment'}-${index + 1}.${ext}`;
+
+    return {
+        filename,
+        contentType,
+        base64: wrapBase64(base64),
+        inline,
+        contentId: cleanCid || (inline ? `inline_${index + 1}` : undefined),
+    };
+};
+
+type SmtpMailbox = string | { email: string; name?: string };
+
+const parseMailboxAddress = (input: SmtpMailbox): { email: string; name?: string } => {
+    if (typeof input !== 'string') {
+        return { email: input.email.trim(), ...(input.name ? { name: input.name } : {}) };
+    }
+    const trimmed = input.trim();
+    const m = /^(.+?)\s*<([^>]+)>$/.exec(trimmed);
+    if (m) {
+        return { name: m[1].replace(/^"|"$/g, '').trim(), email: m[2].trim() };
+    }
+    return { email: trimmed };
+};
+
+const toMailboxList = (input?: SmtpMailbox | SmtpMailbox[]): { email: string; name?: string }[] => {
+    if (!input) return [];
+    const arr = Array.isArray(input) ? input : [input];
+    return arr.map(parseMailboxAddress).filter((m) => Boolean(m.email));
+};
+
+const applySmtpDotStuffing = (raw: string): string => {
+    const crlf = raw.replace(/\r?\n/g, '\r\n');
+    let stuffed = crlf.replace(/\r\n\./g, '\r\n..');
+    if (stuffed.startsWith('.')) stuffed = `.${stuffed}`;
+    return `${stuffed}\r\n.\r\n`;
+};
+
+export type SmtpRichMailOptions = {
+    from: SmtpMailbox;
+    to: SmtpMailbox | SmtpMailbox[];
+    cc?: SmtpMailbox | SmtpMailbox[];
+    bcc?: SmtpMailbox | SmtpMailbox[];
+    replyTo?: SmtpMailbox;
+    subject: string;
+    text?: string;
+    html?: string;
+    headers?: Record<string, string>;
+    attachments?: MailAttachmentInput[];
+};
+
+export const buildRichMimeMessage = (opts: SmtpRichMailOptions): {
+    raw: string;
+    from: { email: string; name?: string };
+    to: { email: string; name?: string }[];
+    cc: { email: string; name?: string }[];
+    bcc: { email: string; name?: string }[];
+} => {
+    const from = parseMailboxAddress(opts.from);
+    const to = toMailboxList(opts.to);
+    const cc = toMailboxList(opts.cc);
+    const bcc = toMailboxList(opts.bcc);
+
+    const normalizedAtts = (opts.attachments || [])
+        .map((att, idx) => normalizeAttachment(att, idx))
+        .filter((att): att is NormalizedAttachment => att !== null);
+
+    const html = opts.html;
+
+    const msg = createMimeMessage();
+    msg.setSender(from.name ? { name: from.name, addr: from.email } : from.email);
+    msg.setRecipients(to.map((r) => (r.name ? { name: r.name, addr: r.email } : r.email)));
+    if (cc.length) {
+        msg.setCc(cc.map((r) => (r.name ? { name: r.name, addr: r.email } : r.email)));
+    }
+    if (opts.replyTo) {
+        const reply = parseMailboxAddress(opts.replyTo);
+        msg.setHeader('Reply-To', reply.name ? `"${reply.name.replace(/"/g, '\\"')}" <${reply.email}>` : reply.email);
+    }
+    msg.setSubject(opts.subject);
+    if (opts.headers) {
+        for (const [k, v] of Object.entries(opts.headers)) {
+            if (k.toLowerCase() === 'bcc') continue;
+            const cleanV = sanitizeHeaderValue(v);
+            if (cleanV) msg.setHeader(k, cleanV);
+        }
+    }
+    if (opts.text) {
+        msg.addMessage({
+            contentType: 'text/plain',
+            encoding: 'base64',
+            data: wrapBase64(utf8ToBase64(opts.text)),
+        });
+    }
+    if (html) {
+        msg.addMessage({
+            contentType: 'text/html',
+            encoding: 'base64',
+            data: wrapBase64(utf8ToBase64(html)),
+        });
+    }
+    for (const att of normalizedAtts) {
+        msg.addAttachment({
+            filename: att.filename,
+            contentType: att.contentType,
+            data: att.base64,
+            encoding: 'base64',
+            inline: att.inline,
+            headers: att.contentId ? { 'Content-ID': `<${att.contentId}>` } : {},
+        });
+    }
+
+    return { raw: msg.asRaw(), from, to, cc, bcc };
+};
+
+export const sendRichMailBySmtp = async (
+    smtpOptions: WorkerMailerOptions,
+    opts: SmtpRichMailOptions
+): Promise<void> => {
+    const built = buildRichMimeMessage(opts);
+    const dotStuffed = applySmtpDotStuffing(built.raw);
+    const mailer = await WorkerMailer.connect(smtpOptions);
+    try {
+        const email = new Email({
+            from: built.from,
+            to: built.to,
+            ...(built.cc.length ? { cc: built.cc } : {}),
+            ...(built.bcc.length ? { bcc: built.bcc } : {}),
+            subject: opts.subject,
+            text: ' ',
+        });
+        email.getEmailData = () => dotStuffed;
+        (mailer as unknown as { emailToBeSent: { enqueue: (e: Email) => void } }).emailToBeSent.enqueue(email);
+        await email.sent;
+    } finally {
+        await mailer.close();
+    }
 };
 
 const buildReplyHeaders = (
@@ -137,6 +347,25 @@ const sendMailBySmtp = async (
     smtpOptions: WorkerMailerOptions
 ): Promise<void> => {
     const replyHeaders = buildReplyHeaders(reqJson);
+    const hasAttachments = Array.isArray(reqJson.attachments) && reqJson.attachments.length > 0;
+    if (hasAttachments) {
+        await sendRichMailBySmtp(smtpOptions, {
+            from: {
+                name: reqJson.from_name,
+                email: address,
+            },
+            to: {
+                name: reqJson.to_name,
+                email: reqJson.to_mail,
+            },
+            subject: reqJson.subject,
+            text: reqJson.is_html ? undefined : reqJson.content,
+            html: reqJson.is_html ? reqJson.content : undefined,
+            headers: replyHeaders,
+            attachments: reqJson.attachments,
+        });
+        return;
+    }
     await WorkerMailer.send(
         smtpOptions,
         {
@@ -257,9 +486,18 @@ export const sendMail = async (
     try {
         const reqIp = c.req.raw.headers.get("cf-connecting-ip")
         const geoData = new GeoData(reqIp, c.req.raw.cf as any);
+        const { attachments: rawAttachments, ...sendboxPayload } = reqJson;
         const body = {
             version: "v2",
-            ...reqJson,
+            ...sendboxPayload,
+            ...(Array.isArray(rawAttachments) && rawAttachments.length ? {
+                attachments: rawAttachments.map((att) => ({
+                    filename: att.filename,
+                    contentType: att.contentType ?? att.content_type ?? att.type ?? att.mimeType,
+                    disposition: att.disposition,
+                    contentId: att.contentId ?? att.content_id ?? att.cid,
+                })),
+            } : {}),
             geoData: geoData,
         };
         const { success: success2 } = await c.env.DB.prepare(
@@ -289,8 +527,8 @@ api.post('/external/api/send_mail', async (c) => {
     const body = await c.req.json();
     try {
         const { address } = await verifyAddressToken(c, body?.token);
-        const { from_name, to_mail, to_name, subject, content, is_html, in_reply_to, references } = body;
-        const reqJson = { from_name, to_mail, to_name, subject, content, is_html, in_reply_to, references };
+        const { from_name, to_mail, to_name, subject, content, is_html, in_reply_to, references, attachments } = body;
+        const reqJson = { from_name, to_mail, to_name, subject, content, is_html, in_reply_to, references, attachments };
         await sendMail(c, address as string, reqJson);
         return c.json({ status: "ok" })
     } catch (e) {

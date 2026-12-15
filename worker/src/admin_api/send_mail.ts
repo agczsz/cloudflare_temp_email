@@ -1,9 +1,10 @@
 import { Context } from "hono";
+import { WorkerMailerOptions } from "worker-mailer";
 import { isSendMailBindingEnabled } from "../common";
 import i18n from "../i18n";
-import { sendMail } from "../mails_api/send_mail_api";
+import { sendMail, sendRichMailBySmtp } from "../mails_api/send_mail_api";
 import { ensureSendMailLimit, increaseSendMailLimitCount } from "../mails_api/send_mail_limit_utils";
-import { getMailDomain } from "../utils";
+import { getDomainMapValue, getJsonObjectValue, getMailDomain } from "../utils";
 import { decodeBase64Attachment } from "./send_mail_attachments";
 
 const getAdminSendMailErrorMessage = (
@@ -30,6 +31,7 @@ export const sendMailbyAdmin = async (c: Context<HonoCustomType>) => {
         to_mail, to_name,
         subject, content, is_html,
         in_reply_to, references,
+        attachments,
     } = reqJson;
     try {
         await sendMail(c, from_mail, {
@@ -41,6 +43,7 @@ export const sendMailbyAdmin = async (c: Context<HonoCustomType>) => {
             is_html: is_html,
             in_reply_to: in_reply_to,
             references: references,
+            attachments: attachments,
         }, {
             isAdmin: true
         })
@@ -53,7 +56,8 @@ export const sendMailbyAdmin = async (c: Context<HonoCustomType>) => {
 
 export const sendMailByBindingAdmin = async (c: Context<HonoCustomType>) => {
     const msgs = i18n.getMessagesbyContext(c);
-    if (!c.env.SEND_MAIL) {
+    const smtpConfigMap = getJsonObjectValue<Record<string, WorkerMailerOptions>>(c.env.SMTP_CONFIG);
+    if (!c.env.SEND_MAIL && !smtpConfigMap) {
         return c.text(msgs.EnableSendMailMsg, 400)
     }
     let reqJson;
@@ -77,23 +81,40 @@ export const sendMailByBindingAdmin = async (c: Context<HonoCustomType>) => {
     if (!mailDomain) {
         return c.text(msgs.InvalidInputMsg, 400)
     }
-    if (!isSendMailBindingEnabled(c, mailDomain)) {
+    const smtpConfig = getDomainMapValue(smtpConfigMap, mailDomain);
+    const canUseBinding = Boolean(c.env.SEND_MAIL && isSendMailBindingEnabled(c, mailDomain));
+    if (!canUseBinding && !smtpConfig) {
         return c.text(msgs.EnableSendMailForDomainMsg, 400)
     }
     try {
         await ensureSendMailLimit(c);
-        await c.env.SEND_MAIL.send({
-            from,
-            to,
-            subject,
-            ...(html ? { html } : {}),
-            ...(text ? { text } : {}),
-            ...(cc ? { cc } : {}),
-            ...(bcc ? { bcc } : {}),
-            ...(replyTo ? { replyTo } : {}),
-            ...(attachments && attachments.length ? { attachments: attachments.map(decodeBase64Attachment) } : {}),
-            ...(headers ? { headers } : {}),
-        });
+        if (canUseBinding) {
+            await c.env.SEND_MAIL.send({
+                from,
+                to,
+                subject,
+                ...(html ? { html } : {}),
+                ...(text ? { text } : {}),
+                ...(cc ? { cc } : {}),
+                ...(bcc ? { bcc } : {}),
+                ...(replyTo ? { replyTo } : {}),
+                ...(attachments && attachments.length ? { attachments: attachments.map(decodeBase64Attachment) } : {}),
+                ...(headers ? { headers } : {}),
+            });
+        } else if (smtpConfig) {
+            await sendRichMailBySmtp(smtpConfig, {
+                from,
+                to,
+                subject,
+                ...(html ? { html } : {}),
+                ...(text ? { text } : {}),
+                ...(cc ? { cc } : {}),
+                ...(bcc ? { bcc } : {}),
+                ...(replyTo ? { replyTo } : {}),
+                ...(attachments && attachments.length ? { attachments } : {}),
+                ...(headers ? { headers } : {}),
+            });
+        }
         await increaseSendMailLimitCount(c);
     } catch (e) {
         console.error("Admin raw send_mail failed", e);
